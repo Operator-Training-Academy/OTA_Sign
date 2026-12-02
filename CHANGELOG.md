@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.2.0] - 2026-12-03
+
+### Added
+
+- Added encrypted commander signature enrollment with explicit consent and commander-only access.
+- Prefill Commander Name, Grade, and an enrolled Commander Signature when a commander claims a DocuSeal submission while retaining per-document review and completion.
+
 ## [1.1.1] - 2026-10-14
 
 ### Fixed
