@@ -37,7 +37,14 @@ type DocuSealSubmitterRequest struct {
 	Email      string
 	ExternalID string
 	Values     map[string]string
+	Fields     []DocuSealFieldRequest
 	Metadata   map[string]string
+}
+
+type DocuSealFieldRequest struct {
+	Name         string
+	DefaultValue string
+	Readonly     bool
 }
 
 type DocuSealSubmissionResult struct {
@@ -286,12 +293,26 @@ func (c *DocuSealClient) UpdateSubmitter(ctx context.Context, submitterID string
 		"send_email":  false,
 		"send_sms":    false,
 	}
+	if len(input.Values) > 0 {
+		payload["values"] = input.Values
+	}
+	if len(input.Fields) > 0 {
+		fields := make([]map[string]any, 0, len(input.Fields))
+		for _, field := range input.Fields {
+			fields = append(fields, map[string]any{
+				"name":          field.Name,
+				"default_value": field.DefaultValue,
+				"readonly":      field.Readonly,
+			})
+		}
+		payload["fields"] = fields
+	}
 	body, err := json.Marshal(payload)
 	if err != nil {
 		return DocuSealSubmitterResult{}, err
 	}
 
-	req, err := http.NewRequestWithContext(ctx, http.MethodPatch, c.baseURL+"/api/submitters/"+url.PathEscape(submitterID), bytes.NewReader(body))
+	req, err := http.NewRequestWithContext(ctx, http.MethodPut, c.baseURL+"/api/submitters/"+url.PathEscape(submitterID), bytes.NewReader(body))
 	if err != nil {
 		return DocuSealSubmitterResult{}, err
 	}

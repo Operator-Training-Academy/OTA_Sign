@@ -40,6 +40,19 @@ func TestDocuSealPrefillValuesNameRankOrdering(t *testing.T) {
 	}
 }
 
+func TestCommanderPrefillValuesUseCommanderSpecificFields(t *testing.T) {
+	values := commanderPrefillValues(User{FirstName: "Jane", LastName: "Example", PayGrade: "E-5"})
+	if values["Commander Name"] != "Example, Jane" {
+		t.Fatalf("unexpected commander name: %q", values["Commander Name"])
+	}
+	if values["Grade"] != "E-5" {
+		t.Fatalf("unexpected commander grade: %q", values["Grade"])
+	}
+	if _, ok := values["Name"]; ok {
+		t.Fatal("commander prefill must not overwrite generic signer fields")
+	}
+}
+
 func TestUserFromKeycloakClaimsRequiresOTAIdentity(t *testing.T) {
 	cfg := Config{
 		KeycloakClientID:       "ota-sign",

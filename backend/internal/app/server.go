@@ -26,6 +26,7 @@ type Server struct {
 	docuseal      *DocuSealClient
 	notifications *NotificationClient
 	keycloak      *KeycloakClient
+	signatures    *signatureCipher
 }
 
 func NewServer(cfg Config) (*Server, error) {
@@ -43,6 +44,14 @@ func NewServer(cfg Config) (*Server, error) {
 		store:         store,
 		docuseal:      NewDocuSealClient(cfg),
 		notifications: NewNotificationClient(cfg),
+	}
+	if cfg.CommanderSignatureEncryptionKey != "" {
+		signatures, err := newSignatureCipher(cfg.CommanderSignatureEncryptionKey)
+		if err != nil {
+			store.Close()
+			return nil, err
+		}
+		server.signatures = signatures
 	}
 	if cfg.AuthProvider == "keycloak" {
 		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
@@ -73,6 +82,9 @@ func (s *Server) Routes() http.Handler {
 	mux.HandleFunc("GET /api/templates", s.withAuth(s.handleTemplates))
 	mux.HandleFunc("POST /api/submissions", s.withAuth(s.handleCreateSubmission))
 	mux.HandleFunc("POST /api/submissions/{id}/commander-sign", s.withAuth(s.handleCommanderSign))
+	mux.HandleFunc("GET /api/me/commander-signature", s.withAuth(s.handleCommanderSignature))
+	mux.HandleFunc("POST /api/me/commander-signature", s.withAuth(s.handleCommanderSignatureUpload))
+	mux.HandleFunc("DELETE /api/me/commander-signature", s.withAuth(s.handleCommanderSignatureDelete))
 	mux.HandleFunc("GET /api/submissions/{id}/download", s.withAuth(s.handleDownloadSubmission))
 	mux.HandleFunc("GET /api/submissions/{id}/view", s.withAuth(s.handleViewSubmission))
 	mux.HandleFunc("DELETE /api/submissions/{id}", s.withAuth(s.handleDeleteSubmission))
@@ -569,11 +581,23 @@ func (s *Server) handleCommanderSign(w http.ResponseWriter, r *http.Request, use
 		writeJSON(w, http.StatusNotFound, map[string]string{"error": "commander signature is not available"})
 		return
 	}
+	s.enrichPayGradeFromRank(r.Context(), &user)
+	values := commanderPrefillValues(user)
+	fields := []DocuSealFieldRequest{}
+	if signature, enrolled, err := s.commanderSignature(r.Context(), user); err != nil {
+		log.Printf("load commander signature failed: %v", err)
+		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "could not load commander signature"})
+		return
+	} else if enrolled {
+		fields = append(fields, DocuSealFieldRequest{Name: "Commander Signature", DefaultValue: base64.StdEncoding.EncodeToString(signature)})
+	}
 
 	result, err := s.docuseal.UpdateSubmitter(r.Context(), docusealSubmitterID, DocuSealSubmitterRequest{
 		Name:       user.FullName,
 		Email:      commanderEmail(user),
 		ExternalID: user.ID,
+		Values:     values,
+		Fields:     fields,
 		Metadata: map[string]string{
 			"otasign_user_id":       user.ID,
 			"identity_user_id":      user.IdentityUserID,
@@ -1018,6 +1042,23 @@ func docusealPrefillValues(user User) map[string]string {
 	addPrefillValue(values, "Grade", user.PayGrade)
 	addPrefillValue(values, "Pay Grade", user.PayGrade)
 	addPrefillValue(values, "UIC", user.UIC)
+	return values
+}
+
+func commanderPrefillValues(user User) map[string]string {
+	values := map[string]string{}
+	name := strings.TrimSpace(user.LastName)
+	if firstName := strings.TrimSpace(user.FirstName); firstName != "" {
+		if name != "" {
+			name += ", "
+		}
+		name += firstName
+	}
+	if name == "" {
+		name = user.FullName
+	}
+	addPrefillValue(values, "Commander Name", name)
+	addPrefillValue(values, "Grade", user.PayGrade)
 	return values
 }
 

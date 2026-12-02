@@ -34,6 +34,16 @@ type User = {
   capabilities: string[];
 };
 
+type SignatureEnrollment = {
+  enrolled: boolean;
+  enrollment?: {
+    filename: string;
+    content_type: string;
+    size_bytes: number;
+    updated_at: string;
+  };
+};
+
 type Template = {
   id: string;
   name: string;
@@ -83,6 +93,10 @@ function App() {
   const [busyDownloadSubmissionID, setBusyDownloadSubmissionID] = React.useState<string | null>(null);
   const [busyDownloadSoldierID, setBusyDownloadSoldierID] = React.useState<string | null>(null);
   const [busyCommanderSubmissionID, setBusyCommanderSubmissionID] = React.useState<string | null>(null);
+  const [signatureEnrollment, setSignatureEnrollment] = React.useState<SignatureEnrollment | null>(null);
+  const [signatureFile, setSignatureFile] = React.useState<File | null>(null);
+  const [signatureConsent, setSignatureConsent] = React.useState(false);
+  const [signatureBusy, setSignatureBusy] = React.useState(false);
   const [themePreference, setThemePreference] = React.useState<ThemePreference>(() => readThemePreference());
 
   const canViewUnit = user?.capabilities.includes('viewunit') ?? false;
@@ -103,6 +117,9 @@ function App() {
         setUser(nextUser);
         setTemplates(nextTemplates);
         setMySubmissions(nextSubmissions);
+        if (nextUser.capabilities.includes('signascommander')) {
+          api<SignatureEnrollment>('/api/me/commander-signature').then(setSignatureEnrollment).catch(() => undefined);
+        }
       })
       .catch(() => setError('Sign in with your organization account to access OTA Sign.'))
       .finally(() => setLoading(false));
@@ -251,6 +268,48 @@ function App() {
       .finally(() => window.location.assign('/'));
   }, []);
 
+  const uploadSignature = React.useCallback(() => {
+    if (!signatureFile || !signatureConsent) {
+      setActionError('Choose a signature image and confirm consent before saving it.');
+      return;
+    }
+    setActionError(null);
+    setSignatureBusy(true);
+    const form = new FormData();
+    form.append('signature', signatureFile);
+    form.append('consent', 'true');
+    fetch(`${API_BASE}/api/me/commander-signature`, { method: 'POST', credentials: 'include', body: form })
+      .then(async (response) => {
+        if (!response.ok) {
+          const body = (await response.json().catch(() => ({}))) as { error?: string };
+          throw new Error(body.error ?? `Request failed: ${response.status}`);
+        }
+        return api<SignatureEnrollment>('/api/me/commander-signature');
+      })
+      .then((enrollment) => {
+        setSignatureEnrollment(enrollment);
+        setSignatureFile(null);
+        setSignatureConsent(false);
+      })
+      .catch((err: Error) => setActionError(err.message))
+      .finally(() => setSignatureBusy(false));
+  }, [signatureConsent, signatureFile]);
+
+  const deleteSignature = React.useCallback(() => {
+    setActionError(null);
+    setSignatureBusy(true);
+    fetch(`${API_BASE}/api/me/commander-signature`, { method: 'DELETE', credentials: 'include' })
+      .then(async (response) => {
+        if (!response.ok) {
+          const body = (await response.json().catch(() => ({}))) as { error?: string };
+          throw new Error(body.error ?? `Request failed: ${response.status}`);
+        }
+        setSignatureEnrollment({ enrolled: false });
+      })
+      .catch((err: Error) => setActionError(err.message))
+      .finally(() => setSignatureBusy(false));
+  }, []);
+
   if (loading) {
     return <main className="centered">Loading OTA Sign...</main>;
   }
@@ -301,6 +360,40 @@ function App() {
       </nav>
 
       {actionError && <p className="errorText">{actionError}</p>}
+
+      {canSignCommander && (
+        <section className="signaturePanel" aria-labelledby="signature-enrollment-heading">
+          <div>
+            <p className="eyebrow">Commander Signature</p>
+            <h2 id="signature-enrollment-heading">Signature enrollment</h2>
+            {signatureEnrollment?.enrolled ? (
+              <p>Encrypted signature image enrolled: {signatureEnrollment.enrollment?.filename}</p>
+            ) : (
+              <p>Enroll a PNG or JPEG signature image to prefill the Commander Signature field. You will still review and complete every document.</p>
+            )}
+          </div>
+          <div className="signatureControls">
+            <input
+              accept="image/png,image/jpeg"
+              aria-label="Commander signature image"
+              onChange={(event) => setSignatureFile(event.target.files?.[0] ?? null)}
+              type="file"
+            />
+            <label className="consentCheck">
+              <input checked={signatureConsent} onChange={(event) => setSignatureConsent(event.target.checked)} type="checkbox" />
+              I authorize secure storage and prefill of my signature image.
+            </label>
+            <div className="buttonRow">
+              <button className="primaryButton" disabled={signatureBusy || !signatureFile || !signatureConsent} onClick={uploadSignature}>
+                {signatureBusy ? 'Saving...' : signatureEnrollment?.enrolled ? 'Replace signature' : 'Save signature'}
+              </button>
+              {signatureEnrollment?.enrolled && (
+                <button className="dangerButton" disabled={signatureBusy} onClick={deleteSignature}>Remove signature</button>
+              )}
+            </div>
+          </div>
+        </section>
+      )}
 
       {activeTab === 'my' ? (
         <MyForms
@@ -624,7 +717,7 @@ async function api<T>(path: string, signal?: AbortSignal, init: RequestInit = {}
     credentials: 'include',
     signal,
     headers: {
-      ...(init.body ? { 'Content-Type': 'application/json' } : {}),
+      ...(init.body && !(init.body instanceof FormData) ? { 'Content-Type': 'application/json' } : {}),
       ...init.headers,
     },
   });

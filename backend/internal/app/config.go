@@ -7,62 +7,64 @@ import (
 )
 
 type Config struct {
-	AppEnv                    string
-	HTTPAddr                  string
-	FrontendURL               string
-	AuthProvider              string
-	MoodleLoginURL            string
-	MoodleLaunchSigningSecret string
-	KeycloakIssuerURL         string
-	KeycloakClientID          string
-	KeycloakClientSecret      string
-	KeycloakRedirectURL       string
-	KeycloakDoDIDClaim        string
-	KeycloakUICClaim          string
-	KeycloakRankClaim         string
-	KeycloakArmyEmailClaim    string
-	DatabaseMigrationsPath    string
-	SessionCookieName         string
-	SessionCookieSecure       bool
-	EnforceHTTPS              bool
-	DatabaseURL               string
-	DocuSealURL               string
-	DocuSealPublicURL         string
-	DocuSealAPIKey            string
-	DocuSealWebhookSecret     string
-	DocuSealWebhookMaxAge     int
-	NotificationWebhookURL    string
-	NotificationWebhookSecret string
+	AppEnv                          string
+	HTTPAddr                        string
+	FrontendURL                     string
+	AuthProvider                    string
+	MoodleLoginURL                  string
+	MoodleLaunchSigningSecret       string
+	KeycloakIssuerURL               string
+	KeycloakClientID                string
+	KeycloakClientSecret            string
+	KeycloakRedirectURL             string
+	KeycloakDoDIDClaim              string
+	KeycloakUICClaim                string
+	KeycloakRankClaim               string
+	KeycloakArmyEmailClaim          string
+	DatabaseMigrationsPath          string
+	SessionCookieName               string
+	SessionCookieSecure             bool
+	EnforceHTTPS                    bool
+	DatabaseURL                     string
+	DocuSealURL                     string
+	DocuSealPublicURL               string
+	DocuSealAPIKey                  string
+	DocuSealWebhookSecret           string
+	DocuSealWebhookMaxAge           int
+	NotificationWebhookURL          string
+	NotificationWebhookSecret       string
+	CommanderSignatureEncryptionKey string
 }
 
 func LoadConfig() Config {
 	return Config{
-		AppEnv:                    env("APP_ENV", "development"),
-		HTTPAddr:                  env("HTTP_ADDR", ":8080"),
-		FrontendURL:               strings.TrimRight(env("FRONTEND_URL", "http://localhost:5173"), "/"),
-		AuthProvider:              strings.ToLower(env("AUTH_PROVIDER", "keycloak")),
-		MoodleLoginURL:            env("MOODLE_LOGIN_URL", ""),
-		MoodleLaunchSigningSecret: env("MOODLE_LAUNCH_SIGNING_SECRET", ""),
-		KeycloakIssuerURL:         strings.TrimRight(env("KEYCLOAK_ISSUER_URL", ""), "/"),
-		KeycloakClientID:          env("KEYCLOAK_CLIENT_ID", ""),
-		KeycloakClientSecret:      env("KEYCLOAK_CLIENT_SECRET", ""),
-		KeycloakRedirectURL:       env("KEYCLOAK_REDIRECT_URL", ""),
-		KeycloakDoDIDClaim:        env("KEYCLOAK_DOD_ID_CLAIM", "dod_id"),
-		KeycloakUICClaim:          env("KEYCLOAK_UIC_CLAIM", "uic"),
-		KeycloakRankClaim:         env("KEYCLOAK_RANK_CLAIM", "rank"),
-		KeycloakArmyEmailClaim:    env("KEYCLOAK_ARMY_EMAIL_CLAIM", "army_email"),
-		DatabaseMigrationsPath:    env("DATABASE_MIGRATIONS_PATH", "db/migrations"),
-		SessionCookieName:         env("SESSION_COOKIE_NAME", "otasign_session"),
-		SessionCookieSecure:       envBool("SESSION_COOKIE_SECURE", false),
-		EnforceHTTPS:              envBool("ENFORCE_HTTPS", false),
-		DatabaseURL:               env("DATABASE_URL", ""),
-		DocuSealURL:               strings.TrimRight(env("DOCUSEAL_URL", ""), "/"),
-		DocuSealPublicURL:         strings.TrimRight(env("DOCUSEAL_PUBLIC_URL", env("DOCUSEAL_URL", "")), "/"),
-		DocuSealAPIKey:            env("DOCUSEAL_API_KEY", ""),
-		DocuSealWebhookSecret:     env("DOCUSEAL_WEBHOOK_SECRET", ""),
-		DocuSealWebhookMaxAge:     envInt("DOCUSEAL_WEBHOOK_MAX_AGE_SECONDS", 300),
-		NotificationWebhookURL:    env("NOTIFICATION_WEBHOOK_URL", ""),
-		NotificationWebhookSecret: env("NOTIFICATION_WEBHOOK_SECRET", ""),
+		AppEnv:                          env("APP_ENV", "development"),
+		HTTPAddr:                        env("HTTP_ADDR", ":8080"),
+		FrontendURL:                     strings.TrimRight(env("FRONTEND_URL", "http://localhost:5173"), "/"),
+		AuthProvider:                    strings.ToLower(env("AUTH_PROVIDER", "keycloak")),
+		MoodleLoginURL:                  env("MOODLE_LOGIN_URL", ""),
+		MoodleLaunchSigningSecret:       env("MOODLE_LAUNCH_SIGNING_SECRET", ""),
+		KeycloakIssuerURL:               strings.TrimRight(env("KEYCLOAK_ISSUER_URL", ""), "/"),
+		KeycloakClientID:                env("KEYCLOAK_CLIENT_ID", ""),
+		KeycloakClientSecret:            env("KEYCLOAK_CLIENT_SECRET", ""),
+		KeycloakRedirectURL:             env("KEYCLOAK_REDIRECT_URL", ""),
+		KeycloakDoDIDClaim:              env("KEYCLOAK_DOD_ID_CLAIM", "dod_id"),
+		KeycloakUICClaim:                env("KEYCLOAK_UIC_CLAIM", "uic"),
+		KeycloakRankClaim:               env("KEYCLOAK_RANK_CLAIM", "rank"),
+		KeycloakArmyEmailClaim:          env("KEYCLOAK_ARMY_EMAIL_CLAIM", "army_email"),
+		DatabaseMigrationsPath:          env("DATABASE_MIGRATIONS_PATH", "db/migrations"),
+		SessionCookieName:               env("SESSION_COOKIE_NAME", "otasign_session"),
+		SessionCookieSecure:             envBool("SESSION_COOKIE_SECURE", false),
+		EnforceHTTPS:                    envBool("ENFORCE_HTTPS", false),
+		DatabaseURL:                     env("DATABASE_URL", ""),
+		DocuSealURL:                     strings.TrimRight(env("DOCUSEAL_URL", ""), "/"),
+		DocuSealPublicURL:               strings.TrimRight(env("DOCUSEAL_PUBLIC_URL", env("DOCUSEAL_URL", "")), "/"),
+		DocuSealAPIKey:                  env("DOCUSEAL_API_KEY", ""),
+		DocuSealWebhookSecret:           env("DOCUSEAL_WEBHOOK_SECRET", ""),
+		DocuSealWebhookMaxAge:           envInt("DOCUSEAL_WEBHOOK_MAX_AGE_SECONDS", 300),
+		NotificationWebhookURL:          env("NOTIFICATION_WEBHOOK_URL", ""),
+		NotificationWebhookSecret:       env("NOTIFICATION_WEBHOOK_SECRET", ""),
+		CommanderSignatureEncryptionKey: env("COMMANDER_SIGNATURE_ENCRYPTION_KEY", ""),
 	}
 }
 

@@ -268,6 +268,55 @@ h1 {
   padding: 20px;
 }
 
+.signaturePanel {
+  align-items: start;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-left: 4px solid var(--accent);
+  border-radius: 8px;
+  display: flex;
+  gap: 24px;
+  justify-content: space-between;
+  margin: 0 auto 14px;
+  max-width: 1180px;
+  padding: 18px 20px;
+}
+
+.signaturePanel h2 {
+  font-size: 1.1rem;
+  margin: 3px 0 6px;
+}
+
+.signaturePanel p:not(.eyebrow) {
+  color: var(--muted);
+  max-width: 620px;
+}
+
+.signatureControls {
+  display: grid;
+  gap: 10px;
+  min-width: 290px;
+}
+
+.consentCheck {
+  align-items: flex-start;
+  color: var(--muted);
+  display: flex;
+  font-size: 0.84rem;
+  gap: 8px;
+}
+
+@media (max-width: 700px) {
+  .signaturePanel {
+    flex-direction: column;
+  }
+
+  .signatureControls {
+    min-width: 0;
+    width: 100%;
+  }
+}
+
 .panelHeader {
   align-items: center;
   display: flex;
