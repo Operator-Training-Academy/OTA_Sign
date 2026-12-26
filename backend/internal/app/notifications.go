@@ -7,9 +7,11 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"strconv"
 	"time"
 )
@@ -31,12 +33,25 @@ type NotificationEvent struct {
 }
 
 func NewNotificationClient(cfg Config) *NotificationClient {
-	return &NotificationClient{
+	client := &NotificationClient{
 		webhookURL: cfg.NotificationWebhookURL,
 		secret:     cfg.NotificationWebhookSecret,
 		portalURL:  cfg.FrontendURL,
-		httpClient: &http.Client{Timeout: 10 * time.Second},
 	}
+	parsed, _ := url.Parse(cfg.NotificationWebhookURL)
+	client.httpClient = &http.Client{
+		Timeout: 10 * time.Second,
+		CheckRedirect: func(req *http.Request, via []*http.Request) error {
+			if len(via) >= 3 {
+				return errors.New("stopped after 3 redirects")
+			}
+			if !sameOrigin(req.URL, parsed.String()) {
+				return errors.New("notification redirect outside approved origin")
+			}
+			return nil
+		},
+	}
+	return client
 }
 
 func (c *NotificationClient) Send(ctx context.Context, event NotificationEvent) error {

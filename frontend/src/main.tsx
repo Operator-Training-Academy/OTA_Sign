@@ -50,6 +50,17 @@ type Template = {
   docuseal_template_id: string;
   requires_commander_signature: boolean;
   commander_role_name?: string;
+  required?: boolean;
+  historical?: boolean;
+};
+
+type LocalTemplate = {
+  id: string;
+  name: string;
+  enabled: boolean;
+  locked: boolean;
+  assignment_mode?: string;
+  scope?: string;
 };
 
 type Submission = {
@@ -85,6 +96,12 @@ function App() {
   const [unitGroups, setUnitGroups] = React.useState<SoldierSubmissionGroup[]>([]);
   const [activeTab, setActiveTab] = React.useState<'my' | 'unit'>('my');
   const [search, setSearch] = React.useState('');
+  const [librarySearch, setLibrarySearch] = React.useState('');
+  const [localTemplates, setLocalTemplates] = React.useState<LocalTemplate[]>([]);
+  const [busyLibraryID, setBusyLibraryID] = React.useState<string | null>(null);
+  const [lockTemplateID, setLockTemplateID] = React.useState('');
+  const [lockCountry, setLockCountry] = React.useState('');
+  const [lockUIC, setLockUIC] = React.useState('');
   const [loading, setLoading] = React.useState(true);
   const [error, setError] = React.useState<string | null>(null);
   const [actionError, setActionError] = React.useState<string | null>(null);
@@ -100,6 +117,7 @@ function App() {
   const [themePreference, setThemePreference] = React.useState<ThemePreference>(() => readThemePreference());
 
   const canViewUnit = user?.capabilities.includes('viewunit') ?? false;
+  const canConfigure = user?.capabilities.includes('configure') ?? false;
   const canSignCommander = user?.capabilities.includes('signascommander') ?? false;
 
   React.useEffect(() => {
@@ -129,6 +147,18 @@ function App() {
     return api<Submission[]>('/api/my/submissions').then(setMySubmissions);
   }, []);
 
+  const refreshLocalTemplates = React.useCallback(
+    (signal?: AbortSignal) => {
+      if (!canViewUnit && !canConfigure) {
+        return Promise.resolve();
+      }
+      return api<LocalTemplate[]>(`/api/unit/local-templates?search=${encodeURIComponent(librarySearch)}`, signal).then(
+        setLocalTemplates,
+      );
+    },
+    [canConfigure, canViewUnit, librarySearch],
+  );
+
   const refreshUnitSubmissions = React.useCallback(
     (signal?: AbortSignal) => {
       if (!canViewUnit) {
@@ -143,15 +173,16 @@ function App() {
   );
 
   React.useEffect(() => {
-    if (!canViewUnit) {
+    if (!canViewUnit && !canConfigure) {
       return;
     }
 
     const controller = new AbortController();
     refreshUnitSubmissions(controller.signal).catch(() => undefined);
+    refreshLocalTemplates(controller.signal).catch(() => undefined);
 
     return () => controller.abort();
-  }, [canViewUnit, refreshUnitSubmissions]);
+  }, [canConfigure, canViewUnit, refreshLocalTemplates, refreshUnitSubmissions]);
 
   React.useEffect(() => {
     if (!user) {
@@ -263,7 +294,7 @@ function App() {
   );
 
   const signOut = React.useCallback(() => {
-    fetch(`${API_BASE}/auth/logout`, { method: 'POST', credentials: 'include' })
+    fetch(`${API_BASE}/auth/logout`, { method: 'POST', credentials: 'include', headers: csrfHeaders('POST') })
       .catch(() => undefined)
       .finally(() => window.location.assign('/'));
   }, []);
@@ -278,7 +309,12 @@ function App() {
     const form = new FormData();
     form.append('signature', signatureFile);
     form.append('consent', 'true');
-    fetch(`${API_BASE}/api/me/commander-signature`, { method: 'POST', credentials: 'include', body: form })
+    fetch(`${API_BASE}/api/me/commander-signature`, {
+      method: 'POST',
+      credentials: 'include',
+      body: form,
+      headers: csrfHeaders('POST'),
+    })
       .then(async (response) => {
         if (!response.ok) {
           const body = (await response.json().catch(() => ({}))) as { error?: string };
@@ -298,7 +334,11 @@ function App() {
   const deleteSignature = React.useCallback(() => {
     setActionError(null);
     setSignatureBusy(true);
-    fetch(`${API_BASE}/api/me/commander-signature`, { method: 'DELETE', credentials: 'include' })
+    fetch(`${API_BASE}/api/me/commander-signature`, {
+      method: 'DELETE',
+      credentials: 'include',
+      headers: csrfHeaders('DELETE'),
+    })
       .then(async (response) => {
         if (!response.ok) {
           const body = (await response.json().catch(() => ({}))) as { error?: string };
@@ -352,7 +392,7 @@ function App() {
         <button className={activeTab === 'my' ? 'active' : ''} onClick={() => setActiveTab('my')}>
           My Forms
         </button>
-        {canViewUnit && (
+        {(canViewUnit || canConfigure) && (
           <button className={activeTab === 'unit' ? 'active' : ''} onClick={() => setActiveTab('unit')}>
             Unit Forms
           </button>
@@ -407,7 +447,49 @@ function App() {
           downloadSubmission={downloadSubmission}
         />
       ) : (
-        <UnitForms
+        <>
+          <LocalLibrary
+            templates={localTemplates}
+            search={librarySearch}
+            setSearch={setLibrarySearch}
+            canViewUnit={canViewUnit}
+            canConfigure={canConfigure}
+            busyLibraryID={busyLibraryID}
+            lockTemplateID={lockTemplateID}
+            setLockTemplateID={setLockTemplateID}
+            lockCountry={lockCountry}
+            setLockCountry={setLockCountry}
+            lockUIC={lockUIC}
+            setLockUIC={setLockUIC}
+            enableTemplate={(templateID) => {
+              setBusyLibraryID(templateID);
+              api('/api/unit/local-templates', undefined, {
+                method: 'POST',
+                body: JSON.stringify({ template_id: templateID }),
+              })
+                .then(() => Promise.all([refreshLocalTemplates(), refreshMySubmissions(), refreshUnitSubmissions()]))
+                .catch((err) => setActionError(err instanceof Error ? err.message : 'Could not enable template.'))
+                .finally(() => setBusyLibraryID(null));
+            }}
+            removeTemplate={(templateID) => {
+              setBusyLibraryID(templateID);
+              api(`/api/unit/local-templates/${encodeURIComponent(templateID)}`, undefined, { method: 'DELETE' })
+                .then(() => Promise.all([refreshLocalTemplates(), refreshMySubmissions(), refreshUnitSubmissions()]))
+                .catch((err) => setActionError(err instanceof Error ? err.message : 'Could not remove template.'))
+                .finally(() => setBusyLibraryID(null));
+            }}
+            lockTemplate={() => {
+              setBusyLibraryID(lockTemplateID);
+              api('/api/configure/template-rules', undefined, {
+                method: 'POST',
+                body: JSON.stringify({ template_id: lockTemplateID, country: lockCountry, uic: lockUIC }),
+              })
+                .then(() => Promise.all([refreshLocalTemplates(), refreshMySubmissions(), refreshUnitSubmissions()]))
+                .catch((err) => setActionError(err instanceof Error ? err.message : 'Could not lock requirement.'))
+                .finally(() => setBusyLibraryID(null));
+            }}
+          />
+        {canViewUnit && <UnitForms
           groups={unitGroups}
           search={search}
           setSearch={setSearch}
@@ -419,7 +501,8 @@ function App() {
           viewSubmission={viewSubmission}
           downloadSubmission={downloadSubmission}
           downloadSoldierSubmissions={downloadSoldierSubmissions}
-        />
+        />}
+        </>
       )}
     </main>
   );
@@ -527,7 +610,15 @@ function MyForms({
                 <h3>{template.name}</h3>
                 <StatusPill status={current?.status ?? 'missing'} />
               </div>
-              <p>{template.requires_commander_signature ? 'Commander signature required' : 'Soldier signature only'}</p>
+              <p>
+                {template.historical
+                  ? 'Historical submission'
+                  : template.required
+                    ? 'Required'
+                    : template.requires_commander_signature
+                      ? 'Commander signature required'
+                      : 'Soldier signature only'}
+              </p>
               <div className="buttonRow">
                 {current?.status === 'complete' && (
                   <button
@@ -559,7 +650,7 @@ function MyForms({
                     {busySubmissionID === current.id ? 'Deleting...' : 'Delete'}
                   </button>
                 )}
-                {current?.status !== 'pending' && (
+                {current?.status !== 'pending' && !template.historical && (
                   <button
                     className="primaryButton"
                     disabled={busyTemplateID === template.id}
@@ -707,8 +798,116 @@ function UnitForms({
   );
 }
 
+function LocalLibrary({
+  templates,
+  search,
+  setSearch,
+  canViewUnit,
+  canConfigure,
+  busyLibraryID,
+  lockTemplateID,
+  setLockTemplateID,
+  lockCountry,
+  setLockCountry,
+  lockUIC,
+  setLockUIC,
+  enableTemplate,
+  removeTemplate,
+  lockTemplate,
+}: {
+  templates: LocalTemplate[];
+  search: string;
+  setSearch: (search: string) => void;
+  canViewUnit: boolean;
+  canConfigure: boolean;
+  busyLibraryID: string | null;
+  lockTemplateID: string;
+  setLockTemplateID: (templateID: string) => void;
+  lockCountry: string;
+  setLockCountry: (country: string) => void;
+  lockUIC: string;
+  setLockUIC: (uic: string) => void;
+  enableTemplate: (templateID: string) => void;
+  removeTemplate: (templateID: string) => void;
+  lockTemplate: () => void;
+}) {
+  return (
+    <section className="panel libraryPanel">
+      <div className="panelHeader">
+        <div>
+          <h2>Local Library</h2>
+          <p>Optional forms can be added for this UIC. Locked requirements cannot be removed.</p>
+        </div>
+        <label className="searchBox">
+          <Search size={16} />
+          <input value={search} onChange={(event) => setSearch(event.target.value)} placeholder="Search local forms" />
+        </label>
+      </div>
+      <div className="libraryList">
+        {templates.map((template) => (
+          <article className="libraryRow" key={template.id}>
+            <div>
+              <strong>{template.name}</strong>
+              <span>
+                {template.locked
+                  ? `Required${template.scope === 'country' ? ' by country' : ''}`
+                  : template.enabled
+                    ? 'Enabled for this UIC'
+                    : 'Available'}
+              </span>
+            </div>
+            {canViewUnit && !template.enabled && (
+              <button className="primaryButton" disabled={busyLibraryID === template.id} onClick={() => enableTemplate(template.id)}>
+                {busyLibraryID === template.id ? 'Adding...' : 'Add'}
+              </button>
+            )}
+            {canViewUnit && template.enabled && !template.locked && (
+              <button className="dangerButton" disabled={busyLibraryID === template.id} onClick={() => removeTemplate(template.id)}>
+                {busyLibraryID === template.id ? 'Removing...' : 'Remove'}
+              </button>
+            )}
+          </article>
+        ))}
+        {templates.length === 0 && <p className="muted">No local forms match this search.</p>}
+      </div>
+      {canConfigure && (
+        <form
+          className="lockForm"
+          onSubmit={(event) => {
+            event.preventDefault();
+            lockTemplate();
+          }}
+        >
+          <select value={lockTemplateID} onChange={(event) => setLockTemplateID(event.target.value)} required>
+            <option value="">Select local form</option>
+            {templates.map((template) => (
+              <option key={template.id} value={template.id}>
+                {template.name}
+              </option>
+            ))}
+          </select>
+          <input value={lockCountry} onChange={(event) => setLockCountry(event.target.value)} placeholder="Country" />
+          <input value={lockUIC} onChange={(event) => setLockUIC(event.target.value)} placeholder="UIC" />
+          <button className="primaryButton" disabled={!lockTemplateID || busyLibraryID === lockTemplateID} type="submit">
+            Lock requirement
+          </button>
+        </form>
+      )}
+    </section>
+  );
+}
+
 function StatusPill({ status }: { status: Submission['status'] }) {
   return <span className={`status ${status}`}>{status}</span>;
+}
+
+let csrfToken = '';
+
+function csrfHeaders(method?: string): Record<string, string> {
+  if (!method || method === 'GET' || method === 'HEAD' || !csrfToken) {
+    return {};
+  }
+  return { 'X-CSRF-Token': csrfToken };
 }
 
 async function api<T>(path: string, signal?: AbortSignal, init: RequestInit = {}): Promise<T> {
@@ -718,9 +917,14 @@ async function api<T>(path: string, signal?: AbortSignal, init: RequestInit = {}
     signal,
     headers: {
       ...(init.body && !(init.body instanceof FormData) ? { 'Content-Type': 'application/json' } : {}),
+      ...csrfHeaders(init.method),
       ...init.headers,
     },
   });
+  const nextToken = response.headers.get('X-CSRF-Token');
+  if (nextToken) {
+    csrfToken = nextToken;
+  }
 
   if (!response.ok) {
     let message = `Request failed: ${response.status}`;

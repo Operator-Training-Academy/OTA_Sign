@@ -50,10 +50,22 @@ func NewKeycloakClient(ctx context.Context, cfg Config) (*KeycloakClient, error)
 }
 
 func (c *KeycloakClient) authorizationURL(w http.ResponseWriter) (string, error) {
+	stateID, err := randomID()
+	if err != nil {
+		return "", err
+	}
+	nonce, err := randomID()
+	if err != nil {
+		return "", err
+	}
+	verifier, err := randomID()
+	if err != nil {
+		return "", err
+	}
 	state := oidcState{
-		State:        randomID(),
-		Nonce:        randomID(),
-		CodeVerifier: randomID(),
+		State:        stateID,
+		Nonce:        nonce,
+		CodeVerifier: verifier,
 		ExpiresAt:    time.Now().Add(10 * time.Minute).Unix(),
 	}
 	encoded, err := c.signState(state)

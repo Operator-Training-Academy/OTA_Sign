@@ -4,6 +4,7 @@ import (
 	"os"
 	"strconv"
 	"strings"
+	"time"
 )
 
 type Config struct {
@@ -31,6 +32,9 @@ type Config struct {
 	DocuSealAPIKey                  string
 	DocuSealWebhookSecret           string
 	DocuSealWebhookMaxAge           int
+	DocuSealCoreFolderID            string
+	DocuSealLocalFolderID           string
+	SessionMaxAge                   time.Duration
 	NotificationWebhookURL          string
 	NotificationWebhookSecret       string
 	CommanderSignatureEncryptionKey string
@@ -62,6 +66,9 @@ func LoadConfig() Config {
 		DocuSealAPIKey:                  env("DOCUSEAL_API_KEY", ""),
 		DocuSealWebhookSecret:           env("DOCUSEAL_WEBHOOK_SECRET", ""),
 		DocuSealWebhookMaxAge:           envInt("DOCUSEAL_WEBHOOK_MAX_AGE_SECONDS", 300),
+		DocuSealCoreFolderID:            env("DOCUSEAL_CORE_FOLDER_ID", "4"),
+		DocuSealLocalFolderID:           env("DOCUSEAL_LOCAL_FOLDER_ID", "5"),
+		SessionMaxAge:                   time.Duration(envInt("SESSION_MAX_AGE_SECONDS", 3600)) * time.Second,
 		NotificationWebhookURL:          env("NOTIFICATION_WEBHOOK_URL", ""),
 		NotificationWebhookSecret:       env("NOTIFICATION_WEBHOOK_SECRET", ""),
 		CommanderSignatureEncryptionKey: env("COMMANDER_SIGNATURE_ENCRYPTION_KEY", ""),
@@ -100,8 +107,24 @@ func (c Config) Validate() error {
 		if c.DocuSealURL == "" || c.DocuSealAPIKey == "" {
 			return configError("DOCUSEAL_URL and DOCUSEAL_API_KEY are required in production")
 		}
+		if err := validateServiceURL(c.DocuSealURL, true); err != nil {
+			return configError("DOCUSEAL_URL must use HTTPS outside a private network")
+		}
+		if c.DocuSealPublicURL != "" {
+			if err := validateServiceURL(c.DocuSealPublicURL, false); err != nil {
+				return configError("DOCUSEAL_PUBLIC_URL must use HTTPS")
+			}
+		}
+		if c.DocuSealCoreFolderID == "" || c.DocuSealLocalFolderID == "" {
+			return configError("DOCUSEAL_CORE_FOLDER_ID and DOCUSEAL_LOCAL_FOLDER_ID are required in production")
+		}
 		if c.DocuSealWebhookSecret == "" {
 			return configError("DOCUSEAL_WEBHOOK_SECRET is required in production")
+		}
+		if c.NotificationWebhookURL != "" {
+			if err := validateServiceURL(c.NotificationWebhookURL, false); err != nil || c.NotificationWebhookSecret == "" {
+				return configError("NOTIFICATION_WEBHOOK_URL must use HTTPS and NOTIFICATION_WEBHOOK_SECRET is required")
+			}
 		}
 	}
 

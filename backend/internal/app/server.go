@@ -5,7 +5,6 @@ import (
 	"bytes"
 	"context"
 	"crypto/hmac"
-	"crypto/rand"
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/hex"
@@ -27,6 +26,7 @@ type Server struct {
 	notifications *NotificationClient
 	keycloak      *KeycloakClient
 	signatures    *signatureCipher
+	csrfKey       []byte
 }
 
 func NewServer(cfg Config) (*Server, error) {
@@ -39,11 +39,17 @@ func NewServer(cfg Config) (*Server, error) {
 		return nil, err
 	}
 
+	csrfKey, err := randomIDBytes()
+	if err != nil {
+		store.Close()
+		return nil, err
+	}
 	server := &Server{
 		cfg:           cfg,
 		store:         store,
 		docuseal:      NewDocuSealClient(cfg),
 		notifications: NewNotificationClient(cfg),
+		csrfKey:       csrfKey,
 	}
 	if cfg.CommanderSignatureEncryptionKey != "" {
 		signatures, err := newSignatureCipher(cfg.CommanderSignatureEncryptionKey)
@@ -80,6 +86,10 @@ func (s *Server) Routes() http.Handler {
 	mux.HandleFunc("POST /webhooks/docuseal", s.handleDocuSealWebhook)
 	mux.HandleFunc("GET /api/me", s.withAuth(s.handleMe))
 	mux.HandleFunc("GET /api/templates", s.withAuth(s.handleTemplates))
+	mux.HandleFunc("GET /api/unit/local-templates", s.withAuth(s.handleLocalTemplates))
+	mux.HandleFunc("POST /api/unit/local-templates", s.withAuth(s.handleEnableLocalTemplate))
+	mux.HandleFunc("DELETE /api/unit/local-templates/{id}", s.withAuth(s.handleRemoveLocalTemplate))
+	mux.HandleFunc("POST /api/configure/template-rules", s.withAuth(s.handleLockTemplateRequirement))
 	mux.HandleFunc("POST /api/submissions", s.withAuth(s.handleCreateSubmission))
 	mux.HandleFunc("POST /api/submissions/{id}/commander-sign", s.withAuth(s.handleCommanderSign))
 	mux.HandleFunc("GET /api/me/commander-signature", s.withAuth(s.handleCommanderSignature))
@@ -92,7 +102,7 @@ func (s *Server) Routes() http.Handler {
 	mux.HandleFunc("GET /api/unit/submissions", s.withAuth(s.handleUnitSubmissions))
 	mux.HandleFunc("GET /api/unit/soldiers/{id}/download", s.withAuth(s.handleDownloadSoldierSubmissions))
 
-	return s.withHTTPS(s.withCORS(mux))
+	return s.withHTTPS(s.withCORS(s.withCSRF(mux)))
 }
 
 func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
@@ -202,8 +212,13 @@ func (s *Server) handleLaunch(w http.ResponseWriter, r *http.Request) {
 	}
 	s.enrichPayGradeFromRank(r.Context(), &user)
 
-	sessionID := randomID()
-	if err := s.store.SaveSession(r.Context(), sessionID, user); err != nil {
+	sessionID, err := randomID()
+	if err != nil {
+		log.Printf("create session id failed: %v", err)
+		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "could not start session"})
+		return
+	}
+	if err := s.store.SaveSession(r.Context(), sessionID, user, time.Now().UTC().Add(s.cfg.SessionMaxAge)); err != nil {
 		log.Printf("save Moodle launch session failed: %v", err)
 		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "could not start session"})
 		return
@@ -232,8 +247,13 @@ func (s *Server) handleKeycloakCallback(w http.ResponseWriter, r *http.Request) 
 	}
 	s.enrichPayGradeFromRank(r.Context(), &user)
 
-	sessionID := randomID()
-	if err := s.store.SaveSession(r.Context(), sessionID, user); err != nil {
+	sessionID, err := randomID()
+	if err != nil {
+		log.Printf("create session id failed: %v", err)
+		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "could not start session"})
+		return
+	}
+	if err := s.store.SaveSession(r.Context(), sessionID, user, time.Now().UTC().Add(s.cfg.SessionMaxAge)); err != nil {
 		log.Printf("save Keycloak session failed: %v", err)
 		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "could not start session"})
 		return
@@ -280,10 +300,95 @@ func (s *Server) handleMe(w http.ResponseWriter, r *http.Request, user User) {
 	writeJSON(w, http.StatusOK, user)
 }
 
+func (s *Server) handleLocalTemplates(w http.ResponseWriter, r *http.Request, user User) {
+	if !hasAny(user.Capabilities, "viewunit", "configure") {
+		writeJSON(w, http.StatusForbidden, map[string]string{"error": "not authorized to manage unit templates"})
+		return
+	}
+	templates, err := s.store.LocalTemplatesForUnit(r.Context(), user.UIC, r.URL.Query().Get("search"))
+	if err != nil {
+		log.Printf("load local templates failed: %v", err)
+		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "could not load local templates"})
+		return
+	}
+	writeJSON(w, http.StatusOK, templates)
+}
+
+func (s *Server) handleEnableLocalTemplate(w http.ResponseWriter, r *http.Request, user User) {
+	if !hasAny(user.Capabilities, "viewunit") {
+		writeJSON(w, http.StatusForbidden, map[string]string{"error": "not authorized to manage unit templates"})
+		return
+	}
+	var input struct {
+		TemplateID string `json:"template_id"`
+	}
+	if err := decodeJSON(w, r, 4<<10, &input); err != nil || strings.TrimSpace(input.TemplateID) == "" {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "template_id is required"})
+		return
+	}
+	if err := s.store.EnableLocalTemplate(r.Context(), user.UIC, input.TemplateID); err != nil {
+		if errors.Is(err, errTemplateNotAssignable) {
+			writeJSON(w, http.StatusNotFound, map[string]string{"error": "local template not found"})
+			return
+		}
+		log.Printf("enable local template failed: %v", err)
+		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "could not enable local template"})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]string{"status": "enabled"})
+}
+
+func (s *Server) handleRemoveLocalTemplate(w http.ResponseWriter, r *http.Request, user User) {
+	if !hasAny(user.Capabilities, "viewunit") {
+		writeJSON(w, http.StatusForbidden, map[string]string{"error": "not authorized to manage unit templates"})
+		return
+	}
+	if err := s.store.RemoveLocalTemplate(r.Context(), user.UIC, r.PathValue("id")); err != nil {
+		if errors.Is(err, errTemplateLocked) {
+			writeJSON(w, http.StatusForbidden, map[string]string{"error": "required template cannot be removed"})
+			return
+		}
+		log.Printf("remove local template failed: %v", err)
+		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "could not remove local template"})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]string{"status": "removed"})
+}
+
+func (s *Server) handleLockTemplateRequirement(w http.ResponseWriter, r *http.Request, user User) {
+	if !hasAny(user.Capabilities, "configure") {
+		writeJSON(w, http.StatusForbidden, map[string]string{"error": "not authorized to configure template requirements"})
+		return
+	}
+	var input struct {
+		TemplateID string `json:"template_id"`
+		UIC        string `json:"uic"`
+		Country    string `json:"country"`
+	}
+	if err := decodeJSON(w, r, 8<<10, &input); err != nil || strings.TrimSpace(input.TemplateID) == "" {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "template_id is required"})
+		return
+	}
+	if err := s.store.LockTemplateRequirement(r.Context(), input.TemplateID, input.UIC, input.Country); err != nil {
+		if errors.Is(err, errInvalidRequirementScope) {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+			return
+		}
+		if errors.Is(err, errTemplateNotAssignable) {
+			writeJSON(w, http.StatusNotFound, map[string]string{"error": "local template not found"})
+			return
+		}
+		log.Printf("lock template requirement failed: %v", err)
+		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "could not lock template requirement"})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]string{"status": "locked"})
+}
+
 func (s *Server) handleTemplates(w http.ResponseWriter, r *http.Request, user User) {
 	s.syncDocuSealTemplates(r.Context())
 
-	templates, err := s.store.TemplatesForUser(r.Context(), user)
+	templates, err := s.store.MyTemplates(r.Context(), user)
 	if err != nil {
 		log.Printf("load templates failed: %v", err)
 		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "could not load templates"})
@@ -301,6 +406,9 @@ func (s *Server) syncDocuSealTemplates(ctx context.Context) {
 	if err != nil {
 		log.Printf("docuseal template sync failed: %v", err)
 		return
+	}
+	for i := range docusealTemplates {
+		docusealTemplates[i].CatalogScope = catalogScopeForFolder(docusealTemplates[i].FolderID, s.cfg.DocuSealCoreFolderID, s.cfg.DocuSealLocalFolderID)
 	}
 	if err := s.store.SyncDocuSealTemplates(ctx, docusealTemplates); err != nil {
 		log.Printf("store docuseal template sync failed: %v", err)
@@ -324,7 +432,7 @@ func (s *Server) handleCreateSubmission(w http.ResponseWriter, r *http.Request, 
 	var input struct {
 		TemplateID string `json:"template_id"`
 	}
-	if err := json.NewDecoder(r.Body).Decode(&input); err != nil {
+	if err := decodeJSON(w, r, 8<<10, &input); err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid request body"})
 		return
 	}
@@ -333,7 +441,7 @@ func (s *Server) handleCreateSubmission(w http.ResponseWriter, r *http.Request, 
 		return
 	}
 
-	template, ok, err := s.store.TemplateByID(r.Context(), input.TemplateID)
+	template, ok, err := s.store.EligibleTemplateByID(r.Context(), user, input.TemplateID)
 	if err != nil {
 		log.Printf("load template failed: %v", err)
 		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "could not load template"})
@@ -364,10 +472,16 @@ func (s *Server) handleCreateSubmission(w http.ResponseWriter, r *http.Request, 
 		},
 	}
 	if template.RequiresCommanderSignature && template.CommanderRoleName != "" {
+		pendingID, err := randomID()
+		if err != nil {
+			log.Printf("create commander placeholder id failed: %v", err)
+			writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "could not start submission"})
+			return
+		}
 		docusealSubmitters = append(docusealSubmitters, DocuSealSubmitterRequest{
 			Role:       template.CommanderRoleName,
 			Name:       "Pending Commander",
-			Email:      "pending-commander+" + randomID() + "@example.invalid",
+			Email:      "pending-commander+" + pendingID + "@example.invalid",
 			ExternalID: "pending-commander:" + user.UIC + ":" + template.ID,
 			Metadata: map[string]string{
 				"uic":                 user.UIC,
@@ -577,8 +691,18 @@ func (s *Server) handleCommanderSign(w http.ResponseWriter, r *http.Request, use
 		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "could not load commander signer"})
 		return
 	}
-	if !ok {
+	if !ok || strings.TrimSpace(docusealSubmitterID) == "" {
 		writeJSON(w, http.StatusNotFound, map[string]string{"error": "commander signature is not available"})
+		return
+	}
+	claimed, err := s.store.ClaimCommanderSigner(r.Context(), submission.ID, user, docusealSubmitterID)
+	if err != nil {
+		log.Printf("claim commander signer failed: %v", err)
+		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "could not assign commander signer"})
+		return
+	}
+	if !claimed {
+		writeJSON(w, http.StatusConflict, map[string]string{"error": "commander signature is already assigned"})
 		return
 	}
 	s.enrichPayGradeFromRank(r.Context(), &user)
@@ -662,10 +786,19 @@ func (s *Server) handleDocuSealWebhook(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	if strings.TrimSpace(event.EventID) == "" {
+		sum := sha256.Sum256(body)
+		event.EventID = "body-" + hex.EncodeToString(sum[:])
+	}
 	docusealSubmissionID := docusealSubmissionIDFromWebhook(event.EventType, event.Data)
-	if err := s.store.RecordDocuSealWebhookEvent(r.Context(), event.EventID, event.EventType, docusealSubmissionID, body); err != nil {
+	inserted, err := s.store.RecordDocuSealWebhookEvent(r.Context(), event.EventID, event.EventType, docusealSubmissionID, body)
+	if err != nil {
 		log.Printf("record docuseal webhook event failed: %v", err)
 		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "could not record webhook event"})
+		return
+	}
+	if !inserted {
+		writeJSON(w, http.StatusOK, map[string]string{"status": "already processed"})
 		return
 	}
 
@@ -740,8 +873,14 @@ func (s *Server) applyDocuSealWebhookEvent(ctx context.Context, eventType string
 			return err
 		}
 		return s.store.CancelDocuSealSubmission(ctx, stringID(data["submission_id"]))
-	case "template.created", "template.updated", "template.archived":
+	case "template.created", "template.updated":
 		s.syncDocuSealTemplates(ctx)
+		return nil
+	case "template.archived":
+		s.syncDocuSealTemplates(ctx)
+		if err := s.store.DeactivateDocuSealTemplate(ctx, stringID(data["id"])); err != nil {
+			return err
+		}
 		return nil
 	default:
 		return nil
@@ -929,8 +1068,30 @@ func (s *Server) withAuth(next func(http.ResponseWriter, *http.Request, User)) h
 			return
 		}
 
+		if cookie, err := r.Cookie(s.cfg.SessionCookieName); err == nil {
+			w.Header().Set("X-CSRF-Token", csrfToken(s.csrfKey, cookie.Value))
+		}
 		next(w, r, user)
 	}
+}
+
+func (s *Server) withCSRF(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodGet || r.Method == http.MethodHead || r.Method == http.MethodOptions || strings.HasPrefix(r.URL.Path, "/webhooks/") {
+			next.ServeHTTP(w, r)
+			return
+		}
+		if r.Header.Get("Origin") != s.cfg.FrontendURL {
+			writeJSON(w, http.StatusForbidden, map[string]string{"error": "cross-site request rejected"})
+			return
+		}
+		cookie, err := r.Cookie(s.cfg.SessionCookieName)
+		if err == nil && !validCSRFToken(s.csrfKey, cookie.Value, r.Header.Get("X-CSRF-Token")) {
+			writeJSON(w, http.StatusForbidden, map[string]string{"error": "invalid csrf token"})
+			return
+		}
+		next.ServeHTTP(w, r)
+	})
 }
 
 func (s *Server) withCORS(next http.Handler) http.Handler {
@@ -941,7 +1102,7 @@ func (s *Server) withCORS(next http.Handler) http.Handler {
 			w.Header().Set("Access-Control-Allow-Credentials", "true")
 			w.Header().Set("Access-Control-Allow-Headers", "Content-Type")
 			w.Header().Set("Access-Control-Allow-Methods", "GET,POST,PUT,PATCH,DELETE,OPTIONS")
-			w.Header().Set("Access-Control-Expose-Headers", "Content-Disposition")
+			w.Header().Set("Access-Control-Expose-Headers", "Content-Disposition, X-CSRF-Token")
 		}
 
 		if r.Method == http.MethodOptions {
@@ -992,7 +1153,7 @@ func (s *Server) setSessionCookie(w http.ResponseWriter, sessionID string) {
 		HttpOnly: true,
 		Secure:   s.cfg.SessionCookieSecure,
 		SameSite: http.SameSiteLaxMode,
-		MaxAge:   int((8 * time.Hour).Seconds()),
+		MaxAge:   int(s.cfg.SessionMaxAge.Seconds()),
 	})
 }
 
@@ -1148,14 +1309,6 @@ func writeJSON(w http.ResponseWriter, status int, value any) {
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(status)
 	_ = json.NewEncoder(w).Encode(value)
-}
-
-func randomID() string {
-	bytes := make([]byte, 32)
-	if _, err := rand.Read(bytes); err != nil {
-		return time.Now().UTC().Format("20060102150405.000000000")
-	}
-	return base64.RawURLEncoding.EncodeToString(bytes)
 }
 
 func hasAny(values []string, wanted ...string) bool {

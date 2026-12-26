@@ -52,6 +52,8 @@ type Template struct {
 	SoldierRoleName            string `json:"soldier_role_name,omitempty"`
 	RequiresCommanderSignature bool   `json:"requires_commander_signature"`
 	CommanderRoleName          string `json:"commander_role_name,omitempty"`
+	Required                   bool   `json:"required,omitempty"`
+	Historical                 bool   `json:"historical,omitempty"`
 }
 
 type Submission struct {

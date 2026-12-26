@@ -1,5 +1,17 @@
 # Changelog
 
+## [1.3.0] - 2026-12-26
+
+### Added
+
+- Added Core and Local DocuSeal catalog scopes, UIC-managed optional forms, and locked country or UIC requirements.
+- Imported authoritative UIC location data and locked AK 385-1-E for every UIC in Korea, Republic of.
+
+### Fixed
+
+- Hardened session lifetime, CSRF protection, DocuSeal download origins, webhook replay handling, and commander assignment.
+- Upgraded the backend to Go 1.26 and `golang.org/x/crypto` v0.56.0.
+
 ## [1.2.0] - 2026-12-03
 
 ### Added

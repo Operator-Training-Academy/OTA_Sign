@@ -2,7 +2,9 @@ package app
 
 import (
 	"context"
+	"crypto/sha256"
 	"database/sql"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -16,7 +18,8 @@ import (
 )
 
 type Store struct {
-	db *sql.DB
+	db             *sql.DB
+	enforceCatalog bool
 }
 
 func NewStore(ctx context.Context, cfg Config) (*Store, error) {
@@ -38,7 +41,7 @@ func NewStore(ctx context.Context, cfg Config) (*Store, error) {
 		return nil, err
 	}
 
-	store := &Store{db: db}
+	store := &Store{db: db, enforceCatalog: cfg.DocuSealURL != "" && cfg.DocuSealAPIKey != ""}
 	if err := store.Migrate(ctx, cfg.DatabaseMigrationsPath); err != nil {
 		db.Close()
 		return nil, err
@@ -73,6 +76,12 @@ func (s *Store) Migrate(ctx context.Context, migrationsPath string) error {
 	`); err != nil {
 		return fmt.Errorf("ensure schema migrations table: %w", err)
 	}
+	if _, err := s.db.ExecContext(ctx, `
+		ALTER TABLE schema_migrations
+		ADD COLUMN IF NOT EXISTS checksum TEXT
+	`); err != nil {
+		return fmt.Errorf("ensure migration checksum column: %w", err)
+	}
 
 	var files []string
 	for _, entry := range entries {
@@ -84,19 +93,28 @@ func (s *Store) Migrate(ctx context.Context, migrationsPath string) error {
 	sort.Strings(files)
 
 	for _, file := range files {
-		applied, err := s.migrationApplied(ctx, file)
-		if err != nil {
-			return err
-		}
-		if applied {
-			continue
-		}
-
 		body, err := os.ReadFile(filepath.Join(migrationsPath, file))
 		if err != nil {
 			return fmt.Errorf("read migration %s: %w", file, err)
 		}
-		if err := s.applyMigration(ctx, file, string(body)); err != nil {
+		checksum := migrationChecksum(body)
+		applied, storedChecksum, err := s.migrationStatus(ctx, file)
+		if err != nil {
+			return err
+		}
+		if applied {
+			if storedChecksum == "" {
+				if err := s.recordMigrationChecksum(ctx, file, checksum); err != nil {
+					return err
+				}
+				continue
+			}
+			if storedChecksum != checksum {
+				return fmt.Errorf("migration %s checksum mismatch", file)
+			}
+			continue
+		}
+		if err := s.applyMigration(ctx, file, string(body), checksum); err != nil {
 			return err
 		}
 	}
@@ -104,22 +122,41 @@ func (s *Store) Migrate(ctx context.Context, migrationsPath string) error {
 	return nil
 }
 
-func (s *Store) migrationApplied(ctx context.Context, version string) (bool, error) {
-	var exists bool
-	err := s.db.QueryRowContext(ctx, `
-		SELECT EXISTS (
-			SELECT 1
-			FROM schema_migrations
-			WHERE version = $1
-		)
-	`, version).Scan(&exists)
-	if err != nil {
-		return false, fmt.Errorf("check migration %s: %w", version, err)
-	}
-	return exists, nil
+func migrationChecksum(body []byte) string {
+	sum := sha256.Sum256(body)
+	return hex.EncodeToString(sum[:])
 }
 
-func (s *Store) applyMigration(ctx context.Context, version string, statement string) error {
+func (s *Store) migrationStatus(ctx context.Context, version string) (bool, string, error) {
+	var checksum sql.NullString
+	err := s.db.QueryRowContext(ctx, `
+		SELECT checksum
+		FROM schema_migrations
+		WHERE version = $1
+	`, version).Scan(&checksum)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, "", nil
+	}
+	if err != nil {
+		return false, "", fmt.Errorf("check migration %s: %w", version, err)
+	}
+	return true, checksum.String, nil
+}
+
+func (s *Store) recordMigrationChecksum(ctx context.Context, version string, checksum string) error {
+	_, err := s.db.ExecContext(ctx, `
+		UPDATE schema_migrations
+		SET checksum = $2
+		WHERE version = $1
+		  AND checksum IS NULL
+	`, version, checksum)
+	if err != nil {
+		return fmt.Errorf("record migration checksum %s: %w", version, err)
+	}
+	return nil
+}
+
+func (s *Store) applyMigration(ctx context.Context, version string, statement string, checksum string) error {
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return err
@@ -130,16 +167,16 @@ func (s *Store) applyMigration(ctx context.Context, version string, statement st
 		return fmt.Errorf("apply migration %s: %w", version, err)
 	}
 	if _, err := tx.ExecContext(ctx, `
-		INSERT INTO schema_migrations (version)
-		VALUES ($1)
-	`, version); err != nil {
+		INSERT INTO schema_migrations (version, checksum)
+		VALUES ($1, $2)
+	`, version, checksum); err != nil {
 		return fmt.Errorf("record migration %s: %w", version, err)
 	}
 
 	return tx.Commit()
 }
 
-func (s *Store) SaveSession(ctx context.Context, sessionID string, user User) error {
+func (s *Store) SaveSession(ctx context.Context, sessionID string, user User, expiresAt time.Time) error {
 	roles, err := json.Marshal(user.Roles)
 	if err != nil {
 		return err
@@ -263,7 +300,14 @@ func (s *Store) SaveSession(ctx context.Context, sessionID string, user User) er
 			roles = EXCLUDED.roles,
 			capabilities = EXCLUDED.capabilities,
 			expires_at = EXCLUDED.expires_at
-	`, sessionID, userID, string(roles), string(capabilities), time.Now().UTC().Add(8*time.Hour)); err != nil {
+	`, sessionID, userID, string(roles), string(capabilities), expiresAt); err != nil {
+		return err
+	}
+	if _, err := tx.ExecContext(ctx, `
+		DELETE FROM sessions
+		WHERE user_id = $1::uuid
+		  AND id <> $2
+	`, userID, sessionID); err != nil {
 		return err
 	}
 
@@ -343,53 +387,20 @@ func (s *Store) DeleteSession(ctx context.Context, sessionID string) error {
 	return err
 }
 
-func (s *Store) TemplatesForUser(ctx context.Context, user User) ([]Template, error) {
-	rows, err := s.db.QueryContext(ctx, `
-		SELECT
-			id::text,
-			name,
-			docuseal_template_id,
-			soldier_role_name,
-			requires_commander_signature,
-			coalesce(commander_role_name, '')
-		FROM templates
-		WHERE active = true
-		ORDER BY name
-	`)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-
-	var templates []Template
-	for rows.Next() {
-		var template Template
-		if err := rows.Scan(
-			&template.ID,
-			&template.Name,
-			&template.DocuSealTemplateID,
-			&template.SoldierRoleName,
-			&template.RequiresCommanderSignature,
-			&template.CommanderRoleName,
-		); err != nil {
-			return nil, err
-		}
-		templates = append(templates, template)
-	}
-
-	return templates, rows.Err()
-}
-
 func (s *Store) SyncDocuSealTemplates(ctx context.Context, docusealTemplates []DocuSealTemplate) error {
-	if len(docusealTemplates) == 0 {
-		return nil
-	}
-
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return err
 	}
 	defer tx.Rollback()
+
+	if _, err := tx.ExecContext(ctx, `
+		CREATE TEMP TABLE synced_docuseal_templates (
+			docuseal_template_id TEXT PRIMARY KEY
+		) ON COMMIT DROP
+	`); err != nil {
+		return err
+	}
 
 	for _, docusealTemplate := range docusealTemplates {
 		if docusealTemplate.ID == "" || strings.TrimSpace(docusealTemplate.Name) == "" {
@@ -398,7 +409,11 @@ func (s *Store) SyncDocuSealTemplates(ctx context.Context, docusealTemplates []D
 
 		soldierRole, commanderRole := docusealTemplateRoles(docusealTemplate.Submitters)
 		requiresCommander := commanderRole != ""
-		active := !docusealTemplate.Archived
+		scope := docusealTemplate.CatalogScope
+		if scope == "" {
+			scope = "unmanaged"
+		}
+		active := !docusealTemplate.Archived && scope != "unmanaged"
 
 		if _, err := tx.ExecContext(ctx, `
 			INSERT INTO templates (
@@ -408,9 +423,12 @@ func (s *Store) SyncDocuSealTemplates(ctx context.Context, docusealTemplates []D
 				name,
 				active,
 				requires_commander_signature,
-				commander_role_name
+				commander_role_name,
+				catalog_scope,
+				docuseal_folder_id,
+				docuseal_folder_name
 			)
-			VALUES ($1, nullif($2, ''), $3, $4, $5, $6, nullif($7, ''))
+			VALUES ($1, nullif($2, ''), $3, $4, $5, $6, nullif($7, ''), $8, nullif($9, ''), nullif($10, ''))
 			ON CONFLICT (docuseal_template_id) DO UPDATE SET
 				docuseal_template_slug = EXCLUDED.docuseal_template_slug,
 				soldier_role_name = EXCLUDED.soldier_role_name,
@@ -418,9 +436,21 @@ func (s *Store) SyncDocuSealTemplates(ctx context.Context, docusealTemplates []D
 				active = EXCLUDED.active,
 				requires_commander_signature = EXCLUDED.requires_commander_signature,
 				commander_role_name = EXCLUDED.commander_role_name,
+				catalog_scope = EXCLUDED.catalog_scope,
+				docuseal_folder_id = EXCLUDED.docuseal_folder_id,
+				docuseal_folder_name = EXCLUDED.docuseal_folder_name,
 				updated_at = now()
-		`, docusealTemplate.ID, docusealTemplate.Slug, soldierRole, docusealTemplate.Name, active, requiresCommander, commanderRole); err != nil {
+		`, docusealTemplate.ID, docusealTemplate.Slug, soldierRole, docusealTemplate.Name, active, requiresCommander, commanderRole, scope, docusealTemplate.FolderID, docusealTemplate.FolderName); err != nil {
 			return err
+		}
+		if scope == "core" || scope == "local" {
+			if _, err := tx.ExecContext(ctx, `
+				INSERT INTO synced_docuseal_templates (docuseal_template_id)
+				VALUES ($1)
+				ON CONFLICT DO NOTHING
+			`, docusealTemplate.ID); err != nil {
+				return err
+			}
 		}
 	}
 
@@ -429,7 +459,18 @@ func (s *Store) SyncDocuSealTemplates(ctx context.Context, docusealTemplates []D
 		SET active = false,
 			updated_at = now()
 		WHERE docuseal_template_id LIKE 'docuseal-template-%'
+		   OR (
+				catalog_scope IN ('core', 'local')
+				AND NOT EXISTS (
+					SELECT 1
+					FROM synced_docuseal_templates synced
+					WHERE synced.docuseal_template_id = templates.docuseal_template_id
+				)
+		   )
 	`); err != nil {
+		return err
+	}
+	if err := s.applyTemplateRequirementSeeds(ctx, tx); err != nil {
 		return err
 	}
 
@@ -706,11 +747,15 @@ func (s *Store) CancelDocuSealSubmission(ctx context.Context, docusealSubmission
 	return tx.Commit()
 }
 
-func (s *Store) RecordDocuSealWebhookEvent(ctx context.Context, eventID string, eventType string, docusealSubmissionID string, payload []byte) error {
+func (s *Store) RecordDocuSealWebhookEvent(ctx context.Context, eventID string, eventType string, docusealSubmissionID string, payload []byte) (bool, error) {
 	eventID = strings.TrimSpace(eventID)
 	docusealSubmissionID = strings.TrimSpace(docusealSubmissionID)
+	if eventID == "" {
+		return false, errors.New("event id is required")
+	}
 
-	_, err := s.db.ExecContext(ctx, `
+	var inserted bool
+	err := s.db.QueryRowContext(ctx, `
 		INSERT INTO docuseal_webhook_events (
 			event_id,
 			event_type,
@@ -718,14 +763,14 @@ func (s *Store) RecordDocuSealWebhookEvent(ctx context.Context, eventID string, 
 			payload,
 			processed_at
 		)
-		VALUES (nullif($1, ''), $2, nullif($3, ''), $4::jsonb, now())
-		ON CONFLICT (event_id) DO UPDATE SET
-			event_type = EXCLUDED.event_type,
-			docuseal_submission_id = EXCLUDED.docuseal_submission_id,
-			payload = EXCLUDED.payload,
-			processed_at = now()
-	`, eventID, eventType, docusealSubmissionID, string(payload))
-	return err
+		VALUES ($1, $2, nullif($3, ''), $4::jsonb, now())
+		ON CONFLICT (event_id) DO NOTHING
+		RETURNING true
+	`, eventID, eventType, docusealSubmissionID, string(payload)).Scan(&inserted)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, nil
+	}
+	return inserted, err
 }
 
 func (s *Store) NotificationSubmissionByDocuSealID(ctx context.Context, docusealSubmissionID string) (NotificationSubmission, bool, error) {
@@ -1065,6 +1110,28 @@ func (s *Store) CommanderSignerForSubmission(ctx context.Context, submissionID s
 	}
 
 	return submission, docusealSubmitterID, true, nil
+}
+
+func (s *Store) ClaimCommanderSigner(ctx context.Context, submissionID string, user User, docusealSubmitterID string) (bool, error) {
+	if strings.TrimSpace(docusealSubmitterID) == "" {
+		return false, nil
+	}
+	result, err := s.db.ExecContext(ctx, `
+		UPDATE submission_signers
+		SET user_id = $1::uuid,
+			name = $2,
+			email = $3,
+			updated_at = now()
+		WHERE submission_id = $4::uuid
+		  AND docuseal_submitter_id = $5
+		  AND status = 'pending'
+		  AND (user_id IS NULL OR user_id = $1::uuid)
+	`, user.ID, user.FullName, user.Email, submissionID, docusealSubmitterID)
+	if err != nil {
+		return false, err
+	}
+	rows, err := result.RowsAffected()
+	return rows == 1, err
 }
 
 func (s *Store) AssignCommanderSigner(ctx context.Context, submissionID string, user User, docusealSubmitterID string, signingURL string) error {

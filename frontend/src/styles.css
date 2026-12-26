@@ -330,6 +330,51 @@ h1 {
   margin-top: 4px;
 }
 
+.libraryPanel {
+  margin-bottom: 14px;
+}
+
+.libraryList {
+  display: grid;
+  gap: 8px;
+}
+
+.libraryRow {
+  align-items: center;
+  border-top: 1px solid var(--border);
+  display: flex;
+  gap: 12px;
+  justify-content: space-between;
+  padding: 10px 0;
+}
+
+.libraryRow span,
+.muted {
+  color: var(--muted);
+  display: block;
+  font-size: 0.84rem;
+}
+
+.lockForm {
+  display: grid;
+  gap: 8px;
+  grid-template-columns: minmax(180px, 2fr) minmax(140px, 1fr) minmax(120px, 1fr) auto;
+  margin-top: 16px;
+}
+
+.lockForm input,
+.lockForm select {
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  padding: 8px 10px;
+}
+
+@media (max-width: 800px) {
+  .lockForm {
+    grid-template-columns: 1fr;
+  }
+}
+
 .formGrid {
   display: grid;
   gap: 14px;

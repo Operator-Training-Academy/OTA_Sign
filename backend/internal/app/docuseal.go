@@ -69,11 +69,14 @@ func (r DocuSealSubmissionResult) SubmitterForRole(role string) (DocuSealSubmitt
 }
 
 type DocuSealTemplate struct {
-	ID         string
-	Name       string
-	Slug       string
-	Archived   bool
-	Submitters []string
+	ID           string
+	Name         string
+	Slug         string
+	Archived     bool
+	FolderID     string
+	FolderName   string
+	CatalogScope string
+	Submitters   []string
 }
 
 type DocuSealSubmissionStatus struct {
@@ -87,14 +90,28 @@ type DocuSealDocument struct {
 }
 
 func NewDocuSealClient(cfg Config) *DocuSealClient {
-	return &DocuSealClient{
+	client := &DocuSealClient{
 		baseURL:   cfg.DocuSealURL,
 		publicURL: cfg.DocuSealPublicURL,
 		apiKey:    cfg.DocuSealAPIKey,
-		httpClient: &http.Client{
-			Timeout: 20 * time.Second,
+	}
+	client.httpClient = &http.Client{
+		Timeout: 20 * time.Second,
+		CheckRedirect: func(req *http.Request, via []*http.Request) error {
+			if len(via) >= 5 {
+				return errors.New("stopped after 5 redirects")
+			}
+			if !client.allowedURL(req.URL) {
+				return errors.New("docuseal redirect outside approved origin")
+			}
+			return nil
 		},
 	}
+	return client
+}
+
+func (c *DocuSealClient) allowedURL(candidate *url.URL) bool {
+	return sameOrigin(candidate, c.baseURL) || sameOrigin(candidate, c.publicURL)
 }
 
 func (c *DocuSealClient) ListTemplates(ctx context.Context) ([]DocuSealTemplate, error) {
@@ -139,6 +156,8 @@ func (c *DocuSealClient) ListTemplates(ctx context.Context) ([]DocuSealTemplate,
 				Name       string  `json:"name"`
 				Slug       string  `json:"slug"`
 				ArchivedAt *string `json:"archived_at"`
+				FolderID   any     `json:"folder_id"`
+				FolderName string  `json:"folder_name"`
 				Submitters []struct {
 					Name string `json:"name"`
 				} `json:"submitters"`
@@ -154,10 +173,12 @@ func (c *DocuSealClient) ListTemplates(ctx context.Context) ([]DocuSealTemplate,
 
 		for _, item := range page.Data {
 			template := DocuSealTemplate{
-				ID:       stringID(item.ID),
-				Name:     item.Name,
-				Slug:     item.Slug,
-				Archived: item.ArchivedAt != nil,
+				ID:         stringID(item.ID),
+				Name:       item.Name,
+				Slug:       item.Slug,
+				Archived:   item.ArchivedAt != nil,
+				FolderID:   stringID(item.FolderID),
+				FolderName: item.FolderName,
 			}
 			for _, submitter := range item.Submitters {
 				if strings.TrimSpace(submitter.Name) != "" {
@@ -497,11 +518,12 @@ func (c *DocuSealClient) GetSubmissionDocuments(ctx context.Context, submissionI
 }
 
 func (c *DocuSealClient) DownloadDocument(ctx context.Context, documentURL string) ([]byte, string, error) {
-	if strings.TrimSpace(documentURL) == "" {
-		return nil, "", ErrDocuSealNotFound
+	parsed, err := url.Parse(strings.TrimSpace(documentURL))
+	if err != nil || parsed.Scheme == "" || parsed.Host == "" || !c.allowedURL(parsed) {
+		return nil, "", fmt.Errorf("docuseal document origin is not approved")
 	}
 
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, documentURL, nil)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, parsed.String(), nil)
 	if err != nil {
 		return nil, "", err
 	}
