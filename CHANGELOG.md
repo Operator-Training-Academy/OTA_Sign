@@ -1,5 +1,10 @@
 # Changelog
 
+## [1.3.1] - 2026-12-28
+
+### Fixed
+-Fixed an issue with id colums in the database causing forms to no be removed or archived.
+
 ## [1.3.0] - 2026-12-26
 
 ### Added

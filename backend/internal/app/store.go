@@ -933,10 +933,10 @@ func (s *Store) SubmissionForUser(ctx context.Context, submissionID string, user
 
 	err := s.db.QueryRowContext(ctx, `
 		SELECT
-			id::text,
-			status,
-			current,
-			coalesce(docuseal_submission_id, '')
+			s.id::text,
+			s.status,
+			s.current,
+			coalesce(s.docuseal_submission_id, '')
 		FROM submissions s
 		JOIN units un ON un.id = s.unit_id
 		WHERE s.id = $1::uuid
